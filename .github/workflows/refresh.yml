@@ -1,0 +1,55 @@
+name: Refresh IPO data
+
+on:
+  schedule:
+    # GitHub cron is UTC. 02:00, 08:00, 14:00, 20:00 UTC = 07:30, 13:30, 19:30, 01:30 IST.
+    - cron: "0 2,8,14,20 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "fetch_ipos.py"
+      - ".github/workflows/refresh.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-ipo-data
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch IPOWatch data
+        run: python3 fetch_ipos.py
+
+      - name: Commit data.json if it changed
+        run: |
+          git config user.name "equibin-ipo-bot"
+          git config user.email "equibin.official@gmail.com"
+          git add data.json
+          if git diff --cached --quiet; then
+            echo "data.json unchanged, nothing to commit"
+            exit 0
+          fi
+          git commit -m "data: refresh $(date -u +%Y-%m-%dT%H:%MZ)"
+          ok=0
+          for i in 1 2 3; do
+            if git pull --rebase --autostash origin main && git push; then ok=1; break; fi
+            echo "push attempt $i failed, retrying"
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            echo "could not push data.json after 3 attempts"
+            exit 1
+          fi
