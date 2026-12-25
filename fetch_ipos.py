@@ -42,9 +42,29 @@ def fetch(url, timeout=30):
 
 
 def extract_ipos(html):
-    """The page is a Next.js app; the list ships inside the flight payload as
-    "initialIpos":[...]. Unescape the payload, then bracket-match the array."""
+    """The page is a Next.js app; the IPOs ship inside its flight payload.
+    Since 24 Dec 2026 they are full records spread over several page blocks.
+    Before that they were one "initialIpos":[...] array, still read if present."""
     unescaped = html.replace('\\\\"', "\x01").replace('\\"', '"').replace("\x01", '\\"')
+    return extract_initial_ipos(unescaped) or extract_records(unescaped)
+
+
+def extract_records(unescaped):
+    """Collect every {"id":...} object that has the fields of a full IPO record.
+    The page repeats records (one per block), so keep the first of each id."""
+    decoder = json.JSONDecoder()
+    found = {}
+    for m in re.finditer(r'\{"id":', unescaped):
+        try:
+            obj, _ = decoder.raw_decode(unescaped, m.start())
+        except json.JSONDecodeError:
+            continue
+        if all(k in obj for k in ("name", "slug", "issueStatus", "priceBand", "lotSize")):
+            found.setdefault(obj["id"], obj)
+    return list(found.values())
+
+
+def extract_initial_ipos(unescaped):
     idx = unescaped.find('"initialIpos"')
     if idx < 0:
         return []
@@ -125,6 +145,13 @@ def parse_issue_size(text):
     return val
 
 
+def format_issue_size(value):
+    """The source now sends the issue size in plain rupees; the app expects "134.64 Cr"."""
+    if isinstance(value, (int, float)):
+        return "%.2f Cr" % (value / 1e7)
+    return clean(value)
+
+
 def parse_day(text):
     if not text:
         return None
@@ -160,6 +187,7 @@ def normalize(raw):
     sub = to_float(raw.get("subscription"))
     if (raw.get("subDisplay") or "").strip() in ("—", "-", ""):
         sub = None
+    issue_size = format_issue_size(raw.get("issueSize"))
     min_inv = int(round(price_high * lot)) if (price_high and lot) else None
     slug = clean(raw.get("slug"))
     return {
@@ -175,8 +203,8 @@ def normalize(raw):
         "price_high": price_high,
         "lot_size": lot,
         "min_investment": min_inv,
-        "issue_size": clean(raw.get("issueSize")),
-        "issue_size_cr": parse_issue_size(raw.get("issueSize")),
+        "issue_size": issue_size,
+        "issue_size_cr": parse_issue_size(issue_size),
         "gmp": gmp,
         "gmp_percent": to_float(raw.get("premiumPct")),
         "subscription": sub,
